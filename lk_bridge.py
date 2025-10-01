@@ -1,6 +1,5 @@
 import os, socket, struct, asyncio, numpy as np
-from livekit.agents.rtc import Room, AudioSource, AudioFrame, AudioStream, connect
-from livekit.agents import AutoSubscribe
+from livekit import rtc
 
 SAMPLE_RATE = 16000
 CHANNELS = 1
@@ -9,9 +8,10 @@ SAMPLES_PER_FRAME = SAMPLE_RATE * FRAME_MS // 1000
 BYTES_PER_SAMPLE = 2
 PAYLOAD_TYPE = 11
 SSRC_TX = 0x12345678
-RTP_SEND_HOST = "127.0.0.1"
+
+RTP_SEND_HOST = "127.0.0.1"  # Asterisk listens here (local_port=4002)
 RTP_SEND_PORT = 4002
-RTP_RECV_HOST = "0.0.0.0"
+RTP_RECV_HOST = "0.0.0.0"    # We receive from Asterisk (remote_port=4000)
 RTP_RECV_PORT = 4000
 
 LIVEKIT_URL = os.getenv("LIVEKIT_URL")
@@ -25,14 +25,15 @@ def pack_rtp(seq, timestamp, ssrc, payload):
     return header + payload
 
 def unpack_rtp(pkt):
-    if len(pkt) < 12: return (None, None)
+    if len(pkt) < 12:
+        return (None, None)
     seq = struct.unpack("!H", pkt[2:4])[0]
     ts  = struct.unpack("!I", pkt[4:8])[0]
     ssrc= struct.unpack("!I", pkt[8:12])[0]
     payload = pkt[12:]
     return (seq, ts, ssrc), payload
 
-async def udp_recv_task(audio_src: AudioSource):
+async def udp_recv_task(audio_src: rtc.AudioSource):
     loop = asyncio.get_running_loop()
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.bind((RTP_RECV_HOST, RTP_RECV_PORT))
@@ -40,13 +41,15 @@ async def udp_recv_task(audio_src: AudioSource):
     while True:
         data, _ = await loop.sock_recvfrom(sock, 2048)
         hdr, payload = unpack_rtp(data)
-        if hdr is None: continue
-        if len(payload) != SAMPLES_PER_FRAME * BYTES_PER_SAMPLE: continue
+        if hdr is None:
+            continue
+        if len(payload) != SAMPLES_PER_FRAME * BYTES_PER_SAMPLE:
+            continue
         pcm = np.frombuffer(payload, dtype=np.int16)
-        frame = AudioFrame.from_pcm(pcm, SAMPLE_RATE, CHANNELS)
+        frame = rtc.AudioFrame.from_pcm(pcm, SAMPLE_RATE, CHANNELS)
         await audio_src.capture_frame(frame)
 
-async def udp_send_task(track_stream: AudioStream):
+async def udp_send_task(track_stream: rtc.AudioStream):
     loop = asyncio.get_running_loop()
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.setblocking(False)
@@ -64,20 +67,29 @@ async def udp_send_task(track_stream: AudioStream):
 
 async def main():
     assert LIVEKIT_URL and LIVEKIT_TOKEN, "Set LIVEKIT_URL & LIVEKIT_TOKEN"
-    room: Room = await connect(LIVEKIT_URL, LIVEKIT_TOKEN, auto_subscribe=AutoSubscribe.NONE)
-    audio_src = AudioSource(sample_rate=SAMPLE_RATE, num_channels=CHANNELS)
+
+    # اتصال به روم با AutoSubscribe غیرفعال
+    room: rtc.Room = await rtc.connect(
+        LIVEKIT_URL, LIVEKIT_TOKEN, auto_subscribe=rtc.AutoSubscribe.NONE
+    )
+
+    # منبع صوت برای publish کردن صدای Asterisk به LiveKit
+    audio_src = rtc.AudioSource(sample_rate=SAMPLE_RATE, num_channels=CHANNELS)
     room.local_participant.publish_audio_track(audio_src, name=PUB_TRACK_NAME)
 
-    async def on_track_subscribed(stream: AudioStream):
-        asyncio.create_task(udp_send_task(stream))
+    # وقتی یک ترک صوتی سابسکرایب شد، استریم بگیر و به Asterisk RTP بفرست
+    async def on_track_subscribed(publication: rtc.RemoteTrackPublication, track: rtc.Track):
+        if publication.kind == rtc.TrackKind.KIND_AUDIO:
+            stream = rtc.AudioStream(track)  # در livekit.rtc موجود است
+            asyncio.create_task(udp_send_task(stream))
 
     @room.on("track_subscribed")
-    def _on_track_subscribed(participant, publication, track):
-        if publication.kind == "audio":
-            stream = AudioStream(track)
-            asyncio.create_task(on_track_subscribed(stream))
+    def _track_subscribed(participant, publication, track):
+        asyncio.create_task(on_track_subscribed(publication, track))
 
+    # دریافت RTP از Asterisk و ارسال به Room
     asyncio.create_task(udp_recv_task(audio_src))
+
     print("Bridge up: Asterisk <-> LiveKit")
     while True:
         await asyncio.sleep(1)
