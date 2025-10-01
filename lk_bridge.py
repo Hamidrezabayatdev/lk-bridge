@@ -9,9 +9,9 @@ BYTES_PER_SAMPLE = 2
 PAYLOAD_TYPE = 11
 SSRC_TX = 0x12345678
 
-RTP_SEND_HOST = "127.0.0.1"  # Asterisk listens here (local_port=4002)
+RTP_SEND_HOST = "127.0.0.1"   # Asterisk listens here (local_port=4002)
 RTP_SEND_PORT = 4002
-RTP_RECV_HOST = "0.0.0.0"    # We receive from Asterisk (remote_port=4000)
+RTP_RECV_HOST = "0.0.0.0"     # We receive from Asterisk (remote_port=4000)
 RTP_RECV_PORT = 4000
 
 LIVEKIT_URL = os.getenv("LIVEKIT_URL")
@@ -68,31 +68,34 @@ async def udp_send_task(track_stream: rtc.AudioStream):
 async def main():
     assert LIVEKIT_URL and LIVEKIT_TOKEN, "Set LIVEKIT_URL & LIVEKIT_TOKEN"
 
-    # اتصال به روم با AutoSubscribe غیرفعال
-    room: rtc.Room = await rtc.connect(
-        LIVEKIT_URL, LIVEKIT_TOKEN, auto_subscribe=rtc.AutoSubscribe.NONE
-    )
+    # 1) ساخت Room
+    room = rtc.Room()
 
-    # منبع صوت برای publish کردن صدای Asterisk به LiveKit
+    # 2) هندلر ساب‌سکرایب ترک‌ها قبل از اتصال ثبت شود
+    @room.on("track_subscribed")
+    def _on_track_subscribed(participant, publication, track):
+        if publication.kind == rtc.TrackKind.KIND_AUDIO:
+            stream = rtc.AudioStream(track)
+            asyncio.create_task(udp_send_task(stream))
+
+    # 3) اتصال به روم
+    await room.connect(LIVEKIT_URL, LIVEKIT_TOKEN, options=rtc.RoomOptions(
+        auto_subscribe=False  # معادل AutoSubscribe.NONE
+    ))
+
+    # 4) پابلیش منبع صوت برای ارسال صدای Asterisk به LiveKit
     audio_src = rtc.AudioSource(sample_rate=SAMPLE_RATE, num_channels=CHANNELS)
     room.local_participant.publish_audio_track(audio_src, name=PUB_TRACK_NAME)
 
-    # وقتی یک ترک صوتی سابسکرایب شد، استریم بگیر و به Asterisk RTP بفرست
-    async def on_track_subscribed(publication: rtc.RemoteTrackPublication, track: rtc.Track):
-        if publication.kind == rtc.TrackKind.KIND_AUDIO:
-            stream = rtc.AudioStream(track)  # در livekit.rtc موجود است
-            asyncio.create_task(udp_send_task(stream))
-
-    @room.on("track_subscribed")
-    def _track_subscribed(participant, publication, track):
-        asyncio.create_task(on_track_subscribed(publication, track))
-
-    # دریافت RTP از Asterisk و ارسال به Room
+    # 5) راه‌اندازی دریافت RTP از Asterisk
     asyncio.create_task(udp_recv_task(audio_src))
 
     print("Bridge up: Asterisk <-> LiveKit")
-    while True:
-        await asyncio.sleep(1)
+    try:
+        while True:
+            await asyncio.sleep(1)
+    finally:
+        await room.disconnect()
 
 if __name__ == "__main__":
     asyncio.run(main())
