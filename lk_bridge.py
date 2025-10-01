@@ -65,6 +65,31 @@ async def udp_send_task(track_stream: rtc.AudioStream):
         seq = (seq + 1) & 0xFFFF
         ts  = (ts + ts_inc) & 0xFFFFFFFF
 
+def make_local_audio_track(audio_src: rtc.AudioSource, name: str) -> rtc.LocalAudioTrack:
+    """
+    سازگار با نسخه‌های مختلف SDK:
+    - LocalAudioTrack.create_from_source(src, name)
+    - LocalAudioTrack.create_from_source(src)
+    - LocalAudioTrack.create(src, name=...)
+    - LocalAudioTrack.create(src)
+    هر کدوم موجود بود همونو استفاده می‌کنیم.
+    """
+    LAT = rtc.LocalAudioTrack
+    # حالت 1: create_from_source(src, name)
+    if hasattr(LAT, "create_from_source"):
+        try:
+            return LAT.create_from_source(audio_src, name)  # جدیدترها: با name
+        except TypeError:
+            return LAT.create_from_source(audio_src)        # قدیمی‌تر: بدون name
+    # حالت 2: create(src, name=...)
+    if hasattr(LAT, "create"):
+        try:
+            return LAT.create(audio_src, name=name)
+        except TypeError:
+            return LAT.create(audio_src)
+    # اگر هیچ‌کدوم نبود، خطا با لیست متدها
+    raise RuntimeError(f"LocalAudioTrack factory not found. Methods: {dir(LAT)}")
+
 async def main():
     assert LIVEKIT_URL and LIVEKIT_TOKEN, "Set LIVEKIT_URL & LIVEKIT_TOKEN"
 
@@ -86,10 +111,14 @@ async def main():
         options=rtc.RoomOptions(auto_subscribe=False),
     )
 
-    # 4) پابلیش ترک صوتی از منبع RTP ورودی Asterisk
+    # 4) پابلیش ترک صوتی از منبع RTP ورودی Asterisk (سازگار با نسخه‌های مختلف)
     audio_src = rtc.AudioSource(sample_rate=SAMPLE_RATE, num_channels=CHANNELS)
-    local_audio_track = rtc.LocalAudioTrack.create_from_source(audio_src, PUB_TRACK_NAME)
-    await room.local_participant.publish_track(local_audio_track)
+    local_audio_track = make_local_audio_track(audio_src, PUB_TRACK_NAME)
+    # بعضی نسخه‌ها اسم را هنگام publish می‌گیرند:
+    try:
+        await room.local_participant.publish_track(local_audio_track, name=PUB_TRACK_NAME)
+    except TypeError:
+        await room.local_participant.publish_track(local_audio_track)
 
     # 5) دریافت RTP از Asterisk و تغذیه به AudioSource
     asyncio.create_task(udp_recv_task(audio_src))
