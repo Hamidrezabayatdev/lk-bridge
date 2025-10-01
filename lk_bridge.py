@@ -71,23 +71,27 @@ async def main():
     # 1) ساخت Room
     room = rtc.Room()
 
-    # 2) هندلر ساب‌سکرایب ترک‌ها قبل از اتصال ثبت شود
+    # 2) قبل از اتصال، هندلر ساب‌سکرایب را ثبت کن
     @room.on("track_subscribed")
     def _on_track_subscribed(participant, publication, track):
-        if publication.kind == rtc.TrackKind.KIND_AUDIO:
+        # فقط ترک‌های صوتی ریموت را برای خروجی به Asterisk بگیر
+        if isinstance(track, rtc.RemoteAudioTrack):
             stream = rtc.AudioStream(track)
             asyncio.create_task(udp_send_task(stream))
 
-    # 3) اتصال به روم
-    await room.connect(LIVEKIT_URL, LIVEKIT_TOKEN, options=rtc.RoomOptions(
-        auto_subscribe=False  # معادل AutoSubscribe.NONE
-    ))
+    # 3) اتصال به روم (AutoSubscribe خاموش)
+    await room.connect(
+        LIVEKIT_URL,
+        LIVEKIT_TOKEN,
+        options=rtc.RoomOptions(auto_subscribe=False),
+    )
 
-    # 4) پابلیش منبع صوت برای ارسال صدای Asterisk به LiveKit
+    # 4) پابلیش ترک صوتی از منبع RTP ورودی Asterisk
     audio_src = rtc.AudioSource(sample_rate=SAMPLE_RATE, num_channels=CHANNELS)
-    room.local_participant.publish_audio_track(audio_src, name=PUB_TRACK_NAME)
+    local_audio_track = rtc.LocalAudioTrack.create_from_source(audio_src, PUB_TRACK_NAME)
+    await room.local_participant.publish_track(local_audio_track)
 
-    # 5) راه‌اندازی دریافت RTP از Asterisk
+    # 5) دریافت RTP از Asterisk و تغذیه به AudioSource
     asyncio.create_task(udp_recv_task(audio_src))
 
     print("Bridge up: Asterisk <-> LiveKit")
