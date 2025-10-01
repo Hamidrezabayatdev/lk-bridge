@@ -67,60 +67,49 @@ async def udp_send_task(track_stream: rtc.AudioStream):
 
 def make_local_audio_track(audio_src: rtc.AudioSource, name: str) -> rtc.LocalAudioTrack:
     """
-    سازگار با نسخه‌های مختلف SDK:
-    - LocalAudioTrack.create_from_source(src, name)
-    - LocalAudioTrack.create_from_source(src)
-    - LocalAudioTrack.create(src, name=...)
-    - LocalAudioTrack.create(src)
-    هر کدوم موجود بود همونو استفاده می‌کنیم.
+    نسخه‌ی فعلی SDK فقط LocalAudioTrack.create_audio_track دارد.
+    ترتیب آرگومان‌ها در نسخه‌ها متفاوت بوده؛ هر دو ترتیب را امتحان می‌کنیم.
     """
     LAT = rtc.LocalAudioTrack
-    # حالت 1: create_from_source(src, name)
-    if hasattr(LAT, "create_from_source"):
+    if hasattr(LAT, "create_audio_track"):
+        # حالت A: (name, source)
         try:
-            return LAT.create_from_source(audio_src, name)  # جدیدترها: با name
+            return LAT.create_audio_track(name, audio_src)
         except TypeError:
-            return LAT.create_from_source(audio_src)        # قدیمی‌تر: بدون name
-    # حالت 2: create(src, name=...)
-    if hasattr(LAT, "create"):
+            pass
+        # حالت B: (source, name)
         try:
-            return LAT.create(audio_src, name=name)
-        except TypeError:
-            return LAT.create(audio_src)
-    # اگر هیچ‌کدوم نبود، خطا با لیست متدها
-    raise RuntimeError(f"LocalAudioTrack factory not found. Methods: {dir(LAT)}")
+            return LAT.create_audio_track(audio_src, name)
+        except TypeError as e:
+            raise RuntimeError(f"create_audio_track signature mismatch: {e}")
+    raise RuntimeError(f"LocalAudioTrack.create_audio_track not found; methods: {dir(LAT)}")
 
 async def main():
     assert LIVEKIT_URL and LIVEKIT_TOKEN, "Set LIVEKIT_URL & LIVEKIT_TOKEN"
 
-    # 1) ساخت Room
     room = rtc.Room()
 
-    # 2) قبل از اتصال، هندلر ساب‌سکرایب را ثبت کن
     @room.on("track_subscribed")
     def _on_track_subscribed(participant, publication, track):
-        # فقط ترک‌های صوتی ریموت را برای خروجی به Asterisk بگیر
         if isinstance(track, rtc.RemoteAudioTrack):
             stream = rtc.AudioStream(track)
             asyncio.create_task(udp_send_task(stream))
 
-    # 3) اتصال به روم (AutoSubscribe خاموش)
     await room.connect(
         LIVEKIT_URL,
         LIVEKIT_TOKEN,
         options=rtc.RoomOptions(auto_subscribe=False),
     )
 
-    # 4) پابلیش ترک صوتی از منبع RTP ورودی Asterisk (سازگار با نسخه‌های مختلف)
     audio_src = rtc.AudioSource(sample_rate=SAMPLE_RATE, num_channels=CHANNELS)
     local_audio_track = make_local_audio_track(audio_src, PUB_TRACK_NAME)
-    # بعضی نسخه‌ها اسم را هنگام publish می‌گیرند:
+
+    # بعضی نسخه‌ها name را هنگام publish می‌گیرند
     try:
         await room.local_participant.publish_track(local_audio_track, name=PUB_TRACK_NAME)
     except TypeError:
         await room.local_participant.publish_track(local_audio_track)
 
-    # 5) دریافت RTP از Asterisk و تغذیه به AudioSource
     asyncio.create_task(udp_recv_task(audio_src))
 
     print("Bridge up: Asterisk <-> LiveKit")
